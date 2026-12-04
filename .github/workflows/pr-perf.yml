@@ -100,7 +100,7 @@ jobs:
         if: env.DASHBOARD_DISPATCH_TOKEN != ''
         shell: bash
         env:
-          DASHBOARD_REPO: "YOUR_ORG/perf-dashboard"
+          DASHBOARD_REPO: "sscobici/rust-perf-profile"
           DASHBOARD_DISPATCH_TOKEN: ${{ secrets.DASHBOARD_DISPATCH_TOKEN }}
         run: |
           python3 - << 'EOF'
