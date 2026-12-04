@@ -1,0 +1,147 @@
+name: PR Performance Benchmark
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-C target-cpu=native"
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target directory
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Criterion benchmarks
+        run: cargo bench --bench core_bench -- --noplot
+
+      - name: Parse Criterion estimates into report.json
+        id: parse
+        shell: python3
+        run: |
+          import glob, json, os, time
+
+          benchmarks = []
+          for est_path in sorted(glob.glob("target/criterion/*/*/new/estimates.json")):
+              parts = est_path.split(os.sep)
+              # target/criterion/<group>/<id>/new/estimates.json
+              group = parts[-4]
+              bench_id = parts[-3]
+              with open(est_path) as f:
+                  est = json.load(f)
+
+              mean_ns = est["mean"]["point_estimate"]
+              median_ns = est["median"]["point_estimate"]
+              benchmarks.append({
+                  "name": f"{group}/{bench_id}",
+                  "mean_ns": round(mean_ns, 2),
+                  "median_ns": round(median_ns, 2),
+                  "mean_us": round(mean_ns / 1000.0, 4),
+              })
+
+          pr_number = os.environ.get("PR_NUMBER", "")
+          ref_type = "pr" if pr_number else "main"
+          run_id = f"{ref_type}-{pr_number or 'main'}-{os.environ['GITHUB_SHA'][:7]}-{os.environ['GITHUB_RUN_ID']}"
+
+          report = {
+              "run_id": run_id,
+              "repo": os.environ["GITHUB_REPOSITORY"],
+              "ref_type": ref_type,
+              "pr_number": int(pr_number) if pr_number.isdigit() else None,
+              "pr_title": os.environ.get("PR_TITLE", ""),
+              "branch": os.environ.get("HEAD_REF", os.environ["GITHUB_REF_NAME"]),
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "commit_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/commit/{os.environ['GITHUB_SHA']}",
+              "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "benchmarks": benchmarks,
+          }
+
+          with open("report.json", "w") as f:
+              json.dump(report, f, indent=2)
+
+          print("Generated report.json:")
+          print(json.dumps(report, indent=2))
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
+
+      - name: Send metrics to dashboard repo
+        if: ${{ secrets.DASHBOARD_DISPATCH_TOKEN != '' }}
+        shell: python3
+        run: |
+          import json, os, urllib.request
+
+          with open("report.json") as f:
+              report = json.load(f)
+
+          payload = json.dumps({
+              "event_type": "perf-report",
+              "client_payload": {
+                  "report": report
+              }
+          }).encode("utf-8")
+
+          url = f"https://api.github.com/repos/{os.environ['DASHBOARD_REPO']}/dispatches"
+          req = urllib.request.Request(
+              url,
+              data=payload,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['DASHBOARD_DISPATCH_TOKEN']}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("Dispatched with status:", resp.status)
+        env:
+          DASHBOARD_REPO: "sscobici/rust-perf-profile"
+          DASHBOARD_DISPATCH_TOKEN: ${{ secrets.DASHBOARD_DISPATCH_TOKEN }}
+
+      - name: Post summary comment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const report = JSON.parse(fs.readFileSync('report.json', 'utf8'));
+            const rows = report.benchmarks
+              .map(b => `| \`${b.name}\` | ${b.mean_us} µs | ${(b.median_ns / 1000).toFixed(4)} µs |`)
+              .join('\n');
+
+            const body = [
+              `### 📊 PR Performance Benchmark (\`${report.commit_sha.slice(0, 7)}\`)`,
+              '',
+              '| Benchmark | Mean | Median |',
+              '| :--- | ---: | ---: |',
+              rows,
+              '',
+              `[View Action Run](${report.run_url})`
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });
