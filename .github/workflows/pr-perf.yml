@@ -32,28 +32,45 @@ jobs:
       - name: Run Criterion benchmarks
         run: cargo bench --bench core_bench -- --noplot
 
-      - name: Parse Criterion estimates into report.json
+      - name: Merge timing and allocation metrics into report.json
         id: parse
-        shell: python3
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
+          python3 - << 'EOF'
           import glob, json, os, time
+
+          alloc_map = {}
+          alloc_path = "target/alloc_metrics.json"
+          if os.path.exists(alloc_path):
+              with open(alloc_path) as f:
+                  alloc_map = json.load(f)
 
           benchmarks = []
           for est_path in sorted(glob.glob("target/criterion/*/*/new/estimates.json")):
               parts = est_path.split(os.sep)
-              # target/criterion/<group>/<id>/new/estimates.json
               group = parts[-4]
               bench_id = parts[-3]
+              name = f"{group}/{bench_id}"
+
               with open(est_path) as f:
                   est = json.load(f)
 
               mean_ns = est["mean"]["point_estimate"]
               median_ns = est["median"]["point_estimate"]
+              alloc_info = alloc_map.get(name, {})
+
               benchmarks.append({
-                  "name": f"{group}/{bench_id}",
+                  "name": name,
                   "mean_ns": round(mean_ns, 2),
                   "median_ns": round(median_ns, 2),
                   "mean_us": round(mean_ns / 1000.0, 4),
+                  "allocs_per_iter": alloc_info.get("allocs_per_iter", 0),
+                  "bytes_per_iter": alloc_info.get("bytes_per_iter", 0),
+                  "reallocs_per_iter": alloc_info.get("reallocs_per_iter", 0),
               })
 
           pr_number = os.environ.get("PR_NUMBER", "")
@@ -70,27 +87,23 @@ jobs:
               "commit_sha": os.environ["GITHUB_SHA"],
               "commit_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/commit/{os.environ['GITHUB_SHA']}",
               "run_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+              "flamegraph_artifact": f"flamegraph-{os.environ['GITHUB_SHA']}",
               "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "benchmarks": benchmarks,
           }
 
           with open("report.json", "w") as f:
               json.dump(report, f, indent=2)
-
-          print("Generated report.json:")
-          print(json.dumps(report, indent=2))
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          HEAD_REF: ${{ github.head_ref }}
+          EOF
 
       - name: Send metrics to dashboard repo
         if: env.DASHBOARD_DISPATCH_TOKEN != ''
+        shell: bash
         env:
           DASHBOARD_REPO: "YOUR_ORG/perf-dashboard"
           DASHBOARD_DISPATCH_TOKEN: ${{ secrets.DASHBOARD_DISPATCH_TOKEN }}
-        shell: python3
         run: |
+          python3 - << 'EOF'
           import json, os, urllib.request
 
           with open("report.json") as f:
@@ -117,6 +130,7 @@ jobs:
           )
           with urllib.request.urlopen(req) as resp:
               print("Dispatched with status:", resp.status)
+          EOF
 
       - name: Post summary comment on PR
         if: github.event_name == 'pull_request'
