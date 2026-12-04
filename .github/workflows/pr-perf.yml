@@ -85,7 +85,10 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
 
       - name: Send metrics to dashboard repo
-        if: ${{ secrets.DASHBOARD_DISPATCH_TOKEN != '' }}
+        if: env.DASHBOARD_DISPATCH_TOKEN != ''
+        env:
+          DASHBOARD_REPO: "YOUR_ORG/perf-dashboard"
+          DASHBOARD_DISPATCH_TOKEN: ${{ secrets.DASHBOARD_DISPATCH_TOKEN }}
         shell: python3
         run: |
           import json, os, urllib.request
@@ -114,9 +117,6 @@ jobs:
           )
           with urllib.request.urlopen(req) as resp:
               print("Dispatched with status:", resp.status)
-        env:
-          DASHBOARD_REPO: "sscobici/rust-perf-profile"
-          DASHBOARD_DISPATCH_TOKEN: ${{ secrets.DASHBOARD_DISPATCH_TOKEN }}
 
       - name: Post summary comment on PR
         if: github.event_name == 'pull_request'
