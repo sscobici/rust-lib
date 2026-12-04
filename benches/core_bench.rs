@@ -1,5 +1,5 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use rust_perf_lib::compute_score;
+use rust_lib::compute_score;
 
 fn bench_compute_score(c: &mut Criterion) {
     let mut group = c.benchmark_group("compute_score");
